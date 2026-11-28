@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Travian Off Planner</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <aside id="side">
+    <div class="head">
+      <h1>Off Planner</h1>
+      <div id="tabs" class="tabs">
+        <button data-tab="reach" class="on">Reach</button>
+        <button data-tab="off">Offense</button>
+      </div>
+    </div>
+
+    <div id="tabReach" class="tabpane">
+
+    <section class="box">
+      <label class="lbl">Search village / player / x|y</label>
+      <input id="search" type="text" placeholder="e.g. Black Pearl, Kino, 16|34" autocomplete="off">
+      <div id="searchResults"></div>
+      <div id="selInfo" class="muted">Click a village on the map.</div>
+    </section>
+
+    <section class="box">
+      <div class="seg" id="modeSeg">
+        <button data-mode="attackers" class="on" title="Which villages can send to the selected village">Who can reach it</button>
+        <button data-mode="targets" title="Which villages the selected village can send to">What it can reach</button>
+      </div>
+
+      <label class="lbl">Units <span class="muted">(group moves at slowest)</span></label>
+      <details id="unitDrop" class="drop">
+        <summary id="unitSummary">Select units</summary>
+        <div id="unitList"></div>
+      </details>
+
+      <div class="row">
+        <div>
+          <label class="lbl">Server speed</label>
+          <input id="serverSpeed" type="number" min="1" step="1">
+        </div>
+        <div>
+          <label class="lbl">Tournament Sq. lvl</label>
+          <input id="ts" type="number" min="0" max="20" step="1" value="0">
+        </div>
+      </div>
+    </section>
+
+    <section class="box">
+      <div class="seg" id="timeSeg">
+        <button data-tm="land" class="on">Land at T</button>
+        <button data-tm="within">Reaches within</button>
+      </div>
+
+      <div id="withinBlock" hidden>
+        <label class="lbl">Max travel time (HH:MM:SS)</label>
+        <input id="within" type="text" value="01:00:00" placeholder="HH:MM:SS" autocomplete="off">
+      </div>
+
+      <div id="landBlock">
+      <label class="lbl">Land at (T)</label>
+      <input id="land" type="datetime-local" step="1">
+      <div class="quick">
+        <button data-add="3600">+1h</button><button data-add="21600">+6h</button><button data-add="86400">+1d</button><button data-add="-3600">−1h</button>
+      </div>
+
+      <label class="lbl">Earliest send</label>
+      <div class="row">
+        <input id="earliest" type="datetime-local" step="1">
+        <label class="chk"><input id="liveNow" type="checkbox" checked> now</label>
+      </div>
+
+      <label class="lbl">Latest send <span class="muted">(optional)</span></label>
+      <div class="row">
+        <input id="latest" type="datetime-local" step="1">
+        <button id="clearLatest" class="small">clear</button>
+      </div>
+      <div class="muted small-text">Times are in your browser's local time zone.</div>
+      </div>
+    </section>
+
+    <section class="box">
+      <label class="lbl">Other villages to include</label>
+      <select id="filter">
+        <option value="all">All players</option>
+        <option value="mine">My alliance</option>
+        <option value="friends">My alliance + confeds</option>
+        <option value="war">At war</option>
+        <option value="nonfriends">Not my alliance/confeds</option>
+      </select>
+    </section>
+
+    <section class="box grow">
+      <div id="summary" class="summary"></div>
+      <div class="tablewrap">
+        <table id="results">
+          <thead></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+    </div>
+
+    <div id="tabOff" class="tabpane scroll" hidden>
+      <section class="box">
+        <div class="row">
+          <div style="flex:2">
+            <label class="lbl">Land at (T)</label>
+            <input id="offLand" type="datetime-local" step="1">
+          </div>
+          <div>
+            <label class="lbl" title="Support (catapult-only) villages land this many seconds after T">Support +sec</label>
+            <input id="offSupOff" type="number" min="0" step="1" value="1">
+          </div>
+        </div>
+        <div class="quick" id="offQuick">
+          <button data-add="3600">+1h</button><button data-add="21600">+6h</button><button data-add="86400">+1d</button><button data-add="-3600">−1h</button>
+        </div>
+      </section>
+
+      <section class="box">
+        <label class="lbl">Ctrl+click on the map adds to</label>
+        <div class="seg" id="offRoleSeg">
+          <button data-role="att" class="on">Attacker</button>
+          <button data-role="real">Real target</button>
+          <button data-role="fake">Fake target</button>
+        </div>
+        <input id="offSearch" type="text" placeholder="Search village / player / x|y to add" autocomplete="off" style="margin-top:6px">
+        <div id="offSearchResults"></div>
+        <div id="offPick" class="pick"></div>
+      </section>
+
+      <section class="box">
+        <label class="lbl">Attacking villages <span id="offAttCount"></span></label>
+        <table id="offAtt" class="mini">
+          <thead><tr><th>Village</th><th>Real unit (slowest)</th><th>Fake unit</th><th title="Tournament Square level">TS</th><th title="Support: catapult-only village, lands after the others">Sup.</th><th></th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </section>
+
+      <section class="box">
+        <label class="lbl">Real targets</label>
+        <div id="offReal" class="chips"></div>
+        <label class="lbl">Fake targets</label>
+        <div id="offFake" class="chips"></div>
+      </section>
+
+      <section class="box">
+        <div class="row between">
+          <label class="lbl">Assignments <span class="muted">(click a column header to toggle it)</span></label>
+          <div class="row">
+            <button id="offAuto" class="small" title="Spread real attacks over real targets, every attacker fakes every fake target">Auto-assign</button>
+            <button id="offClearAssign" class="small">Clear</button>
+          </div>
+        </div>
+        <div class="xscroll"><table id="offMatrix" class="matrix"></table></div>
+      </section>
+
+      <section class="box">
+        <div id="offSummary" class="summary"></div>
+        <div class="row" style="margin-bottom:6px">
+          <button id="offCopy" class="small">Copy as text</button>
+          <button id="offCsv" class="small">Download CSV</button>
+          <span style="flex:1"></span>
+          <button id="offReset" class="small">Reset plan</button>
+        </div>
+        <table id="offOut">
+          <thead><tr><th>Send at</th><th>In</th><th>From</th><th>To</th><th>Type</th><th>Unit / travel</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </section>
+    </div>
+  </aside>
+
+  <main id="mapPane">
+    <svg id="map" xmlns="http://www.w3.org/2000/svg">
+      <defs><clipPath id="worldClip"><rect id="worldClipRect"></rect></clipPath></defs>
+      <g id="grid"></g>
+      <g id="rings" clip-path="url(#worldClip)"></g>
+      <g id="offLayer" clip-path="url(#worldClip)"></g>
+      <g id="villages"></g>
+    </svg>
+    <div id="legend"></div>
+    <div id="coordReadout"></div>
+    <div id="tooltip" hidden></div>
+    <div id="loadError" hidden>
+      <p>Could not load <code>map.json</code> / <code>troop_speeds.json</code> / <code>server.json</code>.</p>
+      <p>Serve the folder (e.g. <code>python3 -m http.server</code>) or pick the files:</p>
+      <input id="filePick" type="file" multiple accept=".json">
+    </div>
+  </main>
+</div>
+<script src="app.js"></script>
+<script src="offense.js"></script>
+</body>
+</html>
