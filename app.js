@@ -255,17 +255,51 @@ function srv(ms) {
 }
 function srvDayKey(ms) { const p = srv(ms); return `${p.Y}-${p.M}-${p.D}`; }
 function fmtTime(ms) { const p = srv(ms); return `${pad(p.h)}:${pad(p.m)}:${pad(p.s)}`; }
-// value for <input type="datetime-local">, in server time
+// value for the date/time text inputs (24h, server time): DD.MM.YYYY HH:MM:SS
 function toServerInput(ms) {
   const p = srv(ms);
-  return `${p.Y}-${pad(p.M)}-${pad(p.D)}T${pad(p.h)}:${pad(p.m)}:${pad(p.s)}`;
+  return `${pad(p.D)}.${pad(p.M)}.${p.Y} ${pad(p.h)}:${pad(p.m)}:${pad(p.s)}`;
 }
-// <input type="datetime-local"> value (server time) -> epoch ms
+// ISO-like YYYY-MM-DD HH:MM:SS (server time), for CSV
+function fmtIso(ms) {
+  const p = srv(ms);
+  return `${p.Y}-${pad(p.M)}-${pad(p.D)} ${fmtTime(ms)}`;
+}
+// date/time text (server time, 24h) -> epoch ms, or null if invalid.
+// Accepts: DD.MM.YYYY HH:MM[:SS], DD.MM HH:MM[:SS] (this year), YYYY-MM-DD[T ]HH:MM[:SS],
+// and HH:MM[:SS] alone (today, server time).
 function fromServerInput(str) {
-  const m = String(str || '').match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?/);
-  if (!m) return null;
-  return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0)) - S.tzOffsetMin * 60000;
+  str = String(str || '').trim();
+  const T = '(\\d{1,2}):(\\d{2})(?::(\\d{2}))?';
+  let Y, M, D, h, mi, se, m;
+  const today = srv(Date.now());
+  if ((m = str.match(new RegExp(`^(\\d{1,2})[./-](\\d{1,2})(?:[./-](\\d{4}))?\\s+${T}$`)))) {
+    [D, M, Y, h, mi, se] = [m[1], m[2], m[3] ?? today.Y, m[4], m[5], m[6]];
+  } else if ((m = str.match(new RegExp(`^(\\d{4})-(\\d{1,2})-(\\d{1,2})[T\\s]+${T}$`)))) {
+    [Y, M, D, h, mi, se] = [m[1], m[2], m[3], m[4], m[5], m[6]];
+  } else if ((m = str.match(new RegExp(`^${T}$`)))) {
+    [Y, M, D, h, mi, se] = [today.Y, today.M, today.D, m[1], m[2], m[3]];
+  } else return null;
+  [Y, M, D, h, mi, se] = [Y, M, D, h, mi, se || 0].map(Number);
+  if (M < 1 || M > 12 || D < 1 || h > 23 || mi > 59 || se > 59) return null;
+  const ms = Date.UTC(Y, M - 1, D, h, mi, se);
+  if (new Date(ms).getUTCDate() !== D) return null;            // e.g. 31.02
+  return ms - S.tzOffsetMin * 60000;
 }
+// Wire a date/time text input: valid -> onValue(ms); invalid -> red outline, value kept.
+function bindTimeInput(input, onValue, allowEmpty = false) {
+  input.addEventListener('change', () => {
+    const empty = !input.value.trim();
+    const ms = empty ? null : fromServerInput(input.value);
+    const bad = ms == null && !(empty && allowEmpty);
+    input.classList.toggle('invalid', bad);
+    input.title = bad ? 'Use DD.MM.YYYY HH:MM:SS (24h, server time)' : '';
+    if (bad) return;
+    onValue(ms);
+    if (ms != null) input.value = toServerInput(ms);          // normalise what was typed
+  });
+}
+
 // HH:MM:SS if today (server time), otherwise DD.MM HH:MM:SS
 function fmtClock(ms) {
   if (srvDayKey(ms) === srvDayKey(Date.now())) return fmtTime(ms);
@@ -623,7 +657,7 @@ function bindUI() {
   $('ts').addEventListener('input', e => { S.ts = Math.max(0, +e.target.value || 0); recompute(); });
   $('filter').addEventListener('change', e => { S.filter = e.target.value; recompute(); });
 
-  $('land').addEventListener('change', e => { S.landMs = fromServerInput(e.target.value); recompute(); });
+  bindTimeInput($('land'), ms => { S.landMs = ms; recompute(); });
   document.querySelectorAll('#landBlock .quick button').forEach(b => b.addEventListener('click', () => {
     S.landMs = (S.landMs ?? Date.now()) + (+b.dataset.add) * 1000;
     $('land').value = toServerInput(S.landMs);
@@ -635,9 +669,9 @@ function bindUI() {
     if (!S.liveNow) S.earliestMs = fromServerInput($('earliest').value);
     recompute();
   });
-  $('earliest').addEventListener('change', e => { S.earliestMs = fromServerInput(e.target.value); recompute(); });
-  $('latest').addEventListener('change', e => { S.latestMs = fromServerInput(e.target.value); recompute(); });
-  $('clearLatest').addEventListener('click', () => { $('latest').value = ''; S.latestMs = null; recompute(); });
+  bindTimeInput($('earliest'), ms => { S.earliestMs = ms; recompute(); });
+  bindTimeInput($('latest'), ms => { S.latestMs = ms; recompute(); }, true);
+  $('clearLatest').addEventListener('click', () => { $('latest').value = ''; $('latest').classList.remove('invalid'); S.latestMs = null; recompute(); });
 
   $('results').tBodies[0].addEventListener('click', e => {
     const tr = e.target.closest('tr');

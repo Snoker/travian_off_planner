@@ -66,20 +66,20 @@
 
       <div id="landBlock">
       <label class="lbl">Land at (T)</label>
-      <input id="land" type="datetime-local" step="1">
+      <input id="land" type="text" class="dt" placeholder="DD.MM.YYYY HH:MM:SS" autocomplete="off" spellcheck="false">
       <div class="quick">
         <button data-add="3600">+1h</button><button data-add="21600">+6h</button><button data-add="86400">+1d</button><button data-add="-3600">−1h</button>
       </div>
 
       <label class="lbl">Earliest send</label>
       <div class="row">
-        <input id="earliest" type="datetime-local" step="1">
+        <input id="earliest" type="text" class="dt" placeholder="DD.MM.YYYY HH:MM:SS" autocomplete="off" spellcheck="false">
         <label class="chk"><input id="liveNow" type="checkbox" checked> now</label>
       </div>
 
       <label class="lbl">Latest send <span class="muted">(optional)</span></label>
       <div class="row">
-        <input id="latest" type="datetime-local" step="1">
+        <input id="latest" type="text" class="dt" placeholder="DD.MM.YYYY HH:MM:SS" autocomplete="off" spellcheck="false">
         <button id="clearLatest" class="small">clear</button>
       </div>
       <div class="muted small-text">All times are server time (<span class="tzlabel"></span>).</div>
@@ -132,7 +132,7 @@
         <div class="row">
           <div style="flex:2">
             <label class="lbl">Land at (T) · server time <span class="tzlabel"></span></label>
-            <input id="offLand" type="datetime-local" step="1">
+            <input id="offLand" type="text" class="dt" placeholder="DD.MM.YYYY HH:MM:SS" autocomplete="off" spellcheck="false">
           </div>
           <div>
             <label class="lbl" title="Support (catapult-only) villages land this many seconds after T">Support +sec</label>

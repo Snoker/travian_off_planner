@@ -26,7 +26,9 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .small-text { font-size: 11px; margin-top: 4px; }
 input, select, button { font: inherit; color: var(--text); background: var(--panel2);
   border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; }
-input[type=text], input[type=datetime-local], select { width: 100%; }
+input[type=text], select { width: 100%; }
+input.dt { font-variant-numeric: tabular-nums; }
+input.invalid { outline: 2px solid #e5534b; outline-offset: -1px; }
 input[type=number] { width: 100%; }
 button { cursor: pointer; }
 button:hover { border-color: var(--muted); }

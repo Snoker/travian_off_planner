@@ -41,6 +41,8 @@ Needs Python 3.8+ and nothing else. The server only listens on `127.0.0.1`.
 - `speed`: the server's troop speed multiplier.
 - `timezone`: the **server time** zone, a fixed UTC offset such as `GMT+2`, `UTC-5` or `GMT+5:30`. All times on the page are shown and typed in server time, whatever your computer's own time zone is. The clock in the header shows the current server time.
 
+All times use the 24-hour clock. Date/time fields take `DD.MM.YYYY HH:MM:SS`. The fields also accept `DD.MM HH:MM` (this year), `YYYY-MM-DD HH:MM:SS`, or just `HH:MM:SS` (today). Seconds are optional. An invalid entry gets a red outline and the previous value stays in use.
+
 ### `map.json`
 
 The `villages` list holds one row per village:

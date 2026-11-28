@@ -476,7 +476,7 @@ function offText() {
 }
 
 function offCsv() {
-  const local = ms => toServerInput(ms).replace('T', ' ');
+  const local = fmtIso;
   const cell = c => {
     c = String(c);
     if (/^[=+\-@]/.test(c) && isNaN(+c)) c = "'" + c;       // avoid spreadsheet formula injection
@@ -897,10 +897,7 @@ function offInit() {
 
   document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => setTab(b.dataset.tab)));
 
-  $('offLand').addEventListener('change', e => {
-    const ms = fromServerInput(e.target.value);
-    if (ms != null) { O.landMs = ms; offChanged(false); }
-  });
+  bindTimeInput($('offLand'), ms => { O.landMs = ms; offChanged(false); });
   document.querySelectorAll('#offQuick button').forEach(b => b.addEventListener('click', () => {
     O.landMs = (O.landMs ?? Date.now()) + (+b.dataset.add) * 1000;
     $('offLand').value = toServerInput(O.landMs);
