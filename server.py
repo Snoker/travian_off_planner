@@ -7,8 +7,10 @@ Serves the planner files and lets the page save plans into ./plans/.
     python3 server.py 8080       # other port
 
 Endpoints:
-    PUT /api/plans/<name>   body = plan JSON  -> writes plans/<name>.json
-    GET /api/plans          -> list of saved plan files
+    GET    /api/plans          -> saved plan files with name / land time
+    PUT    /api/plans/<name>   body = plan JSON  -> writes plans/<name>.json
+    DELETE /api/plans/<name>   -> deletes plans/<name>.json
+The plan files themselves are served as static files under /plans/.
 Only listens on 127.0.0.1.
 """
 import json
@@ -33,6 +35,11 @@ class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(ROOT), **kwargs)
 
+    def end_headers(self):
+        # Always revalidate, so the browser never runs a stale mix of old and new files
+        self.send_header("Cache-Control", "no-cache")
+        super().end_headers()
+
     def _json(self, code, obj):
         body = json.dumps(obj).encode()
         self.send_response(code)
@@ -44,9 +51,32 @@ class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path.rstrip("/") == "/api/plans":
             PLANS.mkdir(exist_ok=True)
-            files = sorted(p.name for p in PLANS.glob("*.json"))
-            return self._json(200, {"ok": True, "files": files})
+            plans = []
+            for p in sorted(PLANS.glob("*.json")):
+                try:
+                    data = json.loads(p.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if not isinstance(data, dict) or data.get("format") != "travian-off-plan":
+                    continue
+                plans.append({
+                    "file": p.name,
+                    "name": data.get("name") or p.stem,
+                    "landMs": data.get("landMs"),
+                    "savedAt": data.get("exportedAt") or int(p.stat().st_mtime * 1000),
+                })
+            return self._json(200, {"ok": True, "plans": plans})
         return super().do_GET()
+
+    def do_DELETE(self):
+        m = re.fullmatch(r"/api/plans/([^/]+)", self.path)
+        if not m:
+            return self._json(404, {"ok": False, "error": "not found"})
+        path = PLANS / (safe_name(unquote(m.group(1))) + ".json")
+        if not path.is_file():
+            return self._json(404, {"ok": False, "error": "no such plan"})
+        path.unlink()
+        return self._json(200, {"ok": True})
 
     def do_PUT(self):
         m = re.fullmatch(r"/api/plans/([^/]+)", self.path)

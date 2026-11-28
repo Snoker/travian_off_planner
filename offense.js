@@ -1,7 +1,7 @@
 'use strict';
 // ---------- Offense coordination tab ----------
-// Uses globals from app.js: S, $, el, esc, dist, travelSeconds, fmtDur, pad, toLocalInput,
-// fromLocalInput, searchVillages, centerOn, setView, hideTip, recompute, TRIBE_KEYS, NON_SENDER_PLAYERS.
+// Uses globals from app.js: S, $, el, esc, dist, travelSeconds, fmtDur, pad, toServerInput,
+// fromServerInput, searchVillages, centerOn, setView, hideTip, recompute, TRIBE_KEYS, NON_SENDER_PLAYERS.
 
 const OFF_KEY = 'travianOffPlan.v1';       // working copy (autosaved)
 const PLANS_KEY = 'travianOffPlans.v1';    // named saved plans
@@ -26,6 +26,8 @@ S.off = {
   defExcluded: new Set(), // deff unit ids hidden from the defense check (view preference)
   defPopOn: false,        // only count defending villages with population > defPopMin
   defPopMin: 200,
+  disk: { writable: false, checked: false, plans: [] },  // plan files in ./plans
+  diskFile: null,         // "plans/<file>.json" when the current plan was last saved to / loaded from disk
 };
 
 const aKey = (a, t) => a + '-' + t;
@@ -46,8 +48,8 @@ function unitById(id) {
 }
 
 function fmtFull(ms) {
-  const d = new Date(ms);
-  return `${pad(d.getDate())}.${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  const p = srv(ms);   // server time
+  return `${pad(p.D)}.${pad(p.M)} ${fmtTime(ms)}`;
 }
 
 // ----- roles -----
@@ -123,13 +125,45 @@ function realLoad(t, support) {
 }
 
 // Real target for attacker `a`: prefer targets still reachable in time, then lowest load, then closest.
-function pickReal(a, load) {
+// `penalty(t)` (0 = fine, 1 = bad) is checked before load.
+function pickReal(a, load, penalty = () => 0) {
   const O = S.off, v = S.byId.get(a.id), now = Date.now();
   if (!O.real.length || O.landMs == null) return null;
   const ok = O.real.filter(t => pairInfo(a, t, false).send >= now);
   const cand = ok.length ? ok : O.real;
   return cand.slice().sort((x, y) =>
-    load(x) - load(y) || dist(v, S.byId.get(x)) - dist(v, S.byId.get(y)))[0];
+    penalty(x) - penalty(y) || load(x) - load(y) || dist(v, S.byId.get(x)) - dist(v, S.byId.get(y)))[0];
+}
+
+// With Support +0s, main attacks and supports land in the same second, and the game then resolves them
+// in the order they were sent. So every support must be sent strictly after the last main attack on the
+// same target. On real targets a violation is an error; on fake targets (fakes from support villages vs
+// fakes from the other attackers) it is only a warning.
+// Returns Map aKey(attackerId, targetId) -> { level: 'error' | 'warn', msg }.
+function offOrderIssues(sends = offSends()) {
+  const out = new Map();
+  if (S.off.supportOffset !== 0) return out;
+  const byTarget = new Map();
+  for (const s of sends) {
+    if (!byTarget.has(s.tv.id)) byTarget.set(s.tv.id, []);
+    byTarget.get(s.tv.id).push(s);
+  }
+  for (const [t, list] of byTarget) {
+    const mains = list.filter(s => !s.a.support), sups = list.filter(s => s.a.support);
+    if (!mains.length || !sups.length) continue;
+    const isFake = S.off.fake.includes(t);
+    const last = mains.reduce((m, s) => (s.send > m.send ? s : m));
+    for (const s of sups) {
+      if (s.send > last.send) continue;
+      const when = s.send === last.send ? 'in the same second as' : fmtDur((last.send - s.send) / 1000) + ' before';
+      out.set(aKey(s.a.id, t), {
+        level: isFake ? 'warn' : 'error',
+        msg: `Support is sent ${when} the main attack from ${last.v.name} (${fmtFull(last.send)}), ` +
+          `so with Support +0s it lands first. ${isFake ? 'Not preferred for fakes.' : 'Not acceptable on a real target.'}`,
+      });
+    }
+  }
+  return out;
 }
 
 function offAutoAssign() {
@@ -142,7 +176,12 @@ function offAutoAssign() {
       .map(a => ({ a, n: O.real.filter(t => pairInfo(a, t, false).send >= now).length }))
       .sort((x, y) => x.n - y.n)                       // least flexible first
       .forEach(({ a }) => {
-        const t = pickReal(a, t => counts.get(t));
+        // supports (assigned after the hammers) prefer targets where they can be sent after the last hammer
+        const lastMain = t => Math.max(-Infinity, ...O.attackers
+          .filter(x => !x.support && O.assign.has(aKey(x.id, t))).map(x => pairInfo(x, t, false).send));
+        const penalty = support && O.supportOffset === 0
+          ? t => (pairInfo(a, t, false).send <= lastMain(t) ? 1 : 0) : undefined;
+        const t = pickReal(a, t => counts.get(t), penalty);
         if (t != null) { O.assign.add(aKey(a.id, t)); counts.set(t, counts.get(t) + 1); }
       });
   }
@@ -197,7 +236,7 @@ function offRenderLists() {
 }
 
 function offRenderMatrix() {
-  const O = S.off, m = $('offMatrix'), now = Date.now();
+  const O = S.off, m = $('offMatrix'), now = Date.now(), issues = offOrderIssues();
   const cols = [
     ...O.real.map((t, i) => ({ t, fake: false, label: 'R' + (i + 1) })),
     ...O.fake.map((t, i) => ({ t, fake: true, label: 'F' + (i + 1) })),
@@ -215,7 +254,9 @@ function offRenderMatrix() {
     h += `<tr><td class="name" title="${esc(v.name)}">${esc(v.name)}${a.support ? ' <span class="badge support">S</span>' : ''}</td>`;
     for (const c of cols) {
       const p = pairInfo(a, c.t, c.fake), on = O.assign.has(aKey(a.id, c.t)), late = p.send < now;
-      h += `<td class="c${late ? ' late' : ''}" title="${esc(p.unit.name)}: travel ${fmtDur(p.travel)}, send ${fmtFull(p.send)}${late ? ' (too late)' : ''}">` +
+      const iss = on ? issues.get(aKey(a.id, c.t)) : null;
+      const cls = (late ? ' late' : '') + (iss ? (iss.level === 'error' ? ' oerr' : ' owarn') : '');
+      h += `<td class="c${cls}" title="${esc(p.unit.name)}: travel ${fmtDur(p.travel)}, send ${fmtFull(p.send)}${late ? ' (too late)' : ''}${iss ? '. ⚠ ' + esc(iss.msg) : ''}">` +
         `<input type="checkbox" data-a="${a.id}" data-t="${c.t}"${on ? ' checked' : ''}></td>`;
     }
     h += '</tr>';
@@ -224,22 +265,30 @@ function offRenderMatrix() {
 }
 
 function offRenderOutput() {
-  const O = S.off, sends = offSends(), now = Date.now();
+  const O = S.off, sends = offSends(), now = Date.now(), issues = offOrderIssues(sends);
   const n = t => sends.filter(s => s.type === t).length;
   const late = sends.filter(s => s.send < now).length;
+  const errs = [...issues.values()].filter(i => i.level === 'error').length, warns = issues.size - errs;
   $('offSummary').innerHTML = sends.length
     ? `<span class="big">${sends.length}</span> sends · ${n('real')} real · ${n('support')} support · ${n('fake')} fake` +
       (late ? ` · <span class="bad">${late} too late</span>` : '') +
+      (errs ? ` · <span class="bad">⚠ ${errs} support${errs > 1 ? 's' : ''} sent before the main attack</span>` : '') +
+      (warns ? ` · <span class="warn">⚠ ${warns} fake${warns > 1 ? 's' : ''} out of order</span>` : '') +
       `<br><span class="muted">Land ${fmtFull(O.landMs)}${n('support') ? `, supports +${O.supportOffset}s` : ''}</span>`
     : '<span class="muted">No sends yet.</span>';
-  $('offOut').tBodies[0].innerHTML = sends.map(s => `<tr class="${s.send < now ? 'late' : ''}" data-id="${s.v.id}">
+  $('offOut').tBodies[0].innerHTML = sends.map(s => {
+    const iss = issues.get(aKey(s.a.id, s.tv.id));
+    const cls = (s.send < now ? 'late ' : '') + (iss ? (iss.level === 'error' ? 'err' : 'warn') : '');
+    return `<tr class="${cls}" data-id="${s.v.id}"${iss ? ` title="${esc(iss.msg)}"` : ''}>
       <td>${fmtFull(s.send)}</td>
       <td>${fmtDur((s.send - now) / 1000)}</td>
       <td class="name" title="${esc(s.v.name)}">${esc(s.v.name)}<div class="sub">${esc(s.v.player)}</div></td>
       <td class="name" title="${esc(s.tv.name)}">${esc(s.tv.name)}<div class="sub">(${s.tv.x}|${s.tv.y}) ${esc(s.tv.player)}</div></td>
-      <td><span class="badge ${s.type}">${TYPE_LABEL[s.type]}</span></td>
+      <td><span class="badge ${s.type}">${TYPE_LABEL[s.type]}</span>${iss
+        ? `<div class="sub wtxt ${iss.level}">⚠ ${iss.level === 'error' ? 'sent before main' : 'fake out of order'}</div>` : ''}</td>
       <td>${esc(s.unit.name)}<div class="sub">${fmtDur(s.travel)}${s.a.ts ? ' · TS' + s.a.ts : ''}</div></td>
-    </tr>`).join('');
+    </tr>`;
+  }).join('');
 }
 
 function offRenderPick() {
@@ -400,7 +449,7 @@ function offRenderDefense() {
 
 // ----- export -----
 function offText() {
-  const O = S.off, sends = offSends();
+  const O = S.off, sends = offSends(), issues = offOrderIssues(sends);
   const lines = [`Attack plan. Land ${fmtFull(O.landMs)}` +
     (sends.some(s => s.type === 'support') ? ` (support +${O.supportOffset}s)` : '')];
   const byPlayer = new Map();
@@ -418,6 +467,8 @@ function offText() {
       for (const s of list) {
         lines.push(`  send ${fmtFull(s.send)}  ${TYPE_LABEL[s.type].padEnd(7)} -> ${s.tv.name} (${s.tv.x}|${s.tv.y})` +
           `  [${s.unit.name}${s.a.ts ? ', TS' + s.a.ts : ''}]  travel ${fmtDur(s.travel)}  lands ${fmtFull(s.land)}`);
+        const iss = issues.get(aKey(s.a.id, s.tv.id));
+        if (iss) lines.push(`    !! ${iss.level === 'error' ? 'ERROR' : 'WARNING'}: ${iss.msg}`);
       }
     }
   }
@@ -425,17 +476,20 @@ function offText() {
 }
 
 function offCsv() {
-  const local = ms => toLocalInput(ms).replace('T', ' ');
+  const local = ms => toServerInput(ms).replace('T', ' ');
   const cell = c => {
     c = String(c);
     if (/^[=+\-@]/.test(c) && isNaN(+c)) c = "'" + c;       // avoid spreadsheet formula injection
     return /[",\n]/.test(c) ? '"' + c.replace(/"/g, '""') + '"' : c;
   };
   const rows = [['player', 'village', 'x', 'y', 'type', 'target', 'target_player', 'tx', 'ty',
-    'unit', 'tournament_square', 'distance', 'travel', 'send', 'land']];
-  for (const s of offSends()) {
+    'unit', 'tournament_square', 'distance', 'travel', `send (server time ${S.tzLabel})`, `land (server time ${S.tzLabel})`, 'warning']];
+  const sends = offSends(), issues = offOrderIssues(sends);
+  for (const s of sends) {
+    const iss = issues.get(aKey(s.a.id, s.tv.id));
     rows.push([s.v.player, s.v.name, s.v.x, s.v.y, s.type, s.tv.name, s.tv.player, s.tv.x, s.tv.y,
-      s.unit.name, s.a.ts, s.d.toFixed(2), fmtDur(s.travel), local(s.send), local(s.land)]);
+      s.unit.name, s.a.ts, s.d.toFixed(2), fmtDur(s.travel), local(s.send), local(s.land),
+      iss ? `${iss.level}: ${iss.msg}` : '']);
   }
   const blob = new Blob([rows.map(r => r.map(cell).join(',')).join('\n')], { type: 'text/csv' });
   const a = document.createElement('a');
@@ -445,7 +499,105 @@ function offCsv() {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-async function copyText(txt) {
+// ----- Discord export -----
+const DISCORD_LIMIT = 2000;
+
+// Discord has no markdown tables, so the plan is an aligned table inside a ``` code block.
+// The land time uses a Discord timestamp (<t:unix:F>) so every reader sees it in their own time zone.
+// Returns one or more message parts, each within Discord's 2000 character limit.
+function offDiscordParts() {
+  const O = S.off, sends = offSends(), issues = offOrderIssues(sends);
+  if (!sends.length) return [];
+  const landDay = srvDayKey(O.landMs);
+  const sameDay = sends.every(s => srvDayKey(s.send) === landDay);
+  const tfmt = ms => (sameDay ? fmtTime(ms) : fmtFull(ms));
+  const clean = (s, n) => { s = String(s).replace(/`/g, "'"); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
+  const md = s => String(s).replace(/([*_~`|\\>])/g, '\\$1');
+
+  const head = ['Send', 'Player', 'From', 'Type', 'To', 'Unit', 'Travel', ''];
+  const rows = sends.map(s => {
+    const iss = issues.get(aKey(s.a.id, s.tv.id));
+    return [
+      tfmt(s.send),
+      clean(s.v.player, 14),
+      clean(`${s.v.name} (${s.v.x}|${s.v.y})`, 26),
+      TYPE_LABEL[s.type],
+      clean(`${s.tv.name} (${s.tv.x}|${s.tv.y})`, 26),
+      clean(s.unit.name + (s.a.ts ? ` TS${s.a.ts}` : ''), 18),
+      fmtDur(s.travel),
+      iss ? (iss.level === 'error' ? '⚠ ERROR' : '⚠ warn') : '',
+    ];
+  });
+  const widths = head.map((_, i) => Math.max(...[head, ...rows].map(r => r[i].length)));
+  const line = r => r.map((c, i) => c.padEnd(widths[i])).join('  ').trimEnd();
+  const headLine = line(head), rule = '-'.repeat(headLine.length);
+
+  const sec = Math.round(O.landMs / 1000);
+  const tz = `server time (${S.tzLabel})`;
+  const n = t => sends.filter(s => s.type === t).length;
+  const intro = [
+    `**Attack plan${O.name ? ': ' + md(O.name) : ''}**`,
+    `Lands **${fmtFull(O.landMs)} server time** (<t:${sec}:R>)` + (n('support') ? ` · supports +${O.supportOffset}s` : ''),
+    `${sends.length} sends: ${n('real')} real, ${n('support')} support, ${n('fake')} fake · send times in ${tz}`,
+  ].join('\n');
+  const errs = [...issues.values()].filter(i => i.level === 'error').length;
+  const outro = issues.size
+    ? `⚠ ERROR = support sent before the main attack on a real target (lands first with +0s)` +
+      (issues.size > errs ? '\n⚠ warn = fake from a support village sent before the other fakes' : '')
+    : '';
+
+  // pack rows into code blocks that fit the message limit
+  const parts = [];
+  let cur = intro, block = [];
+  const blockText = b => '```\n' + [headLine, rule, ...b].join('\n') + '\n```';
+  const flush = () => { parts.push(cur + (cur ? '\n' : '') + blockText(block)); cur = ''; block = []; };
+  for (const r of rows.map(line)) {
+    const candidate = (cur ? cur + '\n' : '') + blockText([...block, r]);
+    if (candidate.length > DISCORD_LIMIT && block.length) flush();
+    block.push(r);
+  }
+  if (block.length) flush();
+  if (outro) {
+    const last = parts[parts.length - 1];
+    if (last.length + 1 + outro.length <= DISCORD_LIMIT) parts[parts.length - 1] = last + '\n' + outro;
+    else parts.push(outro);
+  }
+  if (parts.length > 1) parts.forEach((p, i) => { parts[i] = p + `\n-# part ${i + 1}/${parts.length}`; });
+  return parts;
+}
+
+function offCopyDiscord() {
+  const parts = offDiscordParts();
+  if (!parts.length) { flash('Nothing to copy yet'); return; }
+  if (parts.length === 1) { copyText(parts[0], 'Copied for Discord'); return; }
+  // too long for one Discord message: let the user copy it part by part
+  let m = $('discordModal');
+  if (!m) {
+    m = document.createElement('div');
+    m.id = 'discordModal';
+    m.addEventListener('click', e => {
+      if (e.target === m || e.target.dataset.close != null) m.hidden = true;
+      const i = e.target.dataset.part;
+      if (i != null) {
+        copyText(m._parts[+i], `Copied part ${+i + 1}/${m._parts.length}`);
+        e.target.classList.add('on');
+      }
+    });
+    document.body.appendChild(m);
+  }
+  m._parts = parts;
+  m.innerHTML = `<div class="dm-box">
+    <div class="row between"><b>Plan is too long for one Discord message</b><button class="small" data-close>Close</button></div>
+    <p class="muted">Paste these ${parts.length} parts as separate messages, in order.</p>
+    ${parts.map((p, i) => `<div class="dm-part">
+      <div class="row between"><span>Part ${i + 1}/${parts.length} <span class="muted">(${p.length} chars)</span></span>
+        <button class="small" data-part="${i}">Copy part ${i + 1}</button></div>
+      <pre>${esc(p)}</pre></div>`).join('')}
+  </div>`;
+  m.hidden = false;
+}
+
+async function copyText(txt, msg = 'Plan copied to clipboard') {
   try {
     await navigator.clipboard.writeText(txt);
   } catch {
@@ -456,7 +608,7 @@ async function copyText(txt) {
     document.execCommand('copy');
     ta.remove();
   }
-  flash('Plan copied to clipboard');
+  flash(msg);
 }
 
 function flash(msg, ms = 2200) {
@@ -509,7 +661,7 @@ function offApply(o) {
 
 // working copy (survives reloads)
 function offSave() {
-  lsSet(OFF_KEY, JSON.stringify({ ...offSerialize(), role: S.off.role, name: S.off.name, savedSnap: S.off.savedSnap }));
+  lsSet(OFF_KEY, JSON.stringify({ ...offSerialize(), role: S.off.role, name: S.off.name, savedSnap: S.off.savedSnap, diskFile: S.off.diskFile }));
 }
 
 function offLoad() {
@@ -520,6 +672,7 @@ function offLoad() {
     if (ROLE_LABEL[o.role]) S.off.role = o.role;
     S.off.name = typeof o.name === 'string' ? o.name : null;
     S.off.savedSnap = typeof o.savedSnap === 'string' ? o.savedSnap : null;
+    S.off.diskFile = typeof o.diskFile === 'string' ? o.diskFile : null;
   } catch (e) {
     console.warn('Could not load working plan', e);
   }
@@ -537,21 +690,73 @@ function offIsDirty() {
   return JSON.stringify(offSerialize()) !== O.savedSnap;
 }
 
+// ----- plan files in ./plans -----
+// With server.py: listed via /api/plans and writable. With a plain static server (python3 -m http.server)
+// the folder listing is parsed instead and the files are read-only.
+async function offRefreshDiskPlans() {
+  const D = S.off.disk;
+  try {
+    const r = await fetch('api/plans', { cache: 'no-store' });
+    const res = r.ok ? await r.json() : null;
+    if (!res?.ok) throw new Error('no api');
+    D.writable = true;
+    D.plans = res.plans;
+  } catch {
+    D.writable = false;
+    D.plans = [];
+    try {
+      const r = await fetch('plans/', { cache: 'no-store' });
+      if (r.ok) {
+        const html = await r.text();
+        const files = [...new Set([...html.matchAll(/href="([^"?#\/]+\.json)"/gi)].map(m => decodeURIComponent(m[1])))];
+        for (const file of files) {
+          try {
+            const o = await (await fetch('plans/' + encodeURIComponent(file), { cache: 'no-store' })).json();
+            if (o?.format === 'travian-off-plan') {
+              D.plans.push({ file, name: o.name || file.replace(/\.json$/, ''), landMs: o.landMs, savedAt: o.exportedAt || 0 });
+            }
+          } catch { /* skip unreadable file */ }
+        }
+      }
+    } catch { /* no folder listing either */ }
+  }
+  D.checked = true;
+  offRenderPlans();
+}
+
 function offRenderPlans() {
-  const O = S.off, plans = plansGet();
+  const O = S.off, plans = plansGet(), D = O.disk;
   const names = Object.keys(plans).sort((a, b) => (plans[b].savedAt || 0) - (plans[a].savedAt || 0));
+  const files = D.plans.slice().sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
+  const land = ms => (ms ? fmtFull(ms) : '?');
   const sel = $('offPlans'), keep = sel.value;
-  sel.innerHTML = names.length
-    ? names.map(n => `<option value="${esc(n)}">${esc(n)} · land ${plans[n].landMs ? fmtFull(plans[n].landMs) : '?'}</option>`).join('')
-    : '<option value="">No saved plans</option>';
-  sel.value = names.includes(keep) ? keep : (O.name && names.includes(O.name) ? O.name : (names[0] || ''));
+  let html = '';
+  if (files.length) {
+    html += `<optgroup label="Files in ./plans${D.writable ? '' : ' (read-only, start server.py to save)'}">` +
+      files.map(f => `<option value="d:${esc(f.file)}">💾 ${esc(f.name)} · land ${land(f.landMs)}</option>`).join('') + '</optgroup>';
+  }
+  if (names.length) {
+    html += '<optgroup label="Saved in this browser">' +
+      names.map(n => `<option value="b:${esc(n)}">${esc(n)} · land ${land(plans[n].landMs)}</option>`).join('') + '</optgroup>';
+  }
+  sel.innerHTML = html || '<option value="">No saved plans</option>';
+  const values = [...sel.options].map(o => o.value);
+  const current = O.name && (values.find(v => v === 'b:' + O.name) ||
+    values.find(v => files.some(f => 'd:' + f.file === v && f.name === O.name)));
+  sel.value = values.includes(keep) ? keep : (current || values[0] || '');
+
+  const st = $('offDiskStatus');
+  st.hidden = !D.checked || D.writable;
+  st.textContent = 'Saving to ./plans needs the page to be started with python3 server.py';
   $('offPlanName').innerHTML = O.name
-    ? `: <b>${esc(O.name)}</b>${offIsDirty() ? ' <span class="bad">(unsaved changes)</span>' : ' <span class="muted">(saved)</span>'}`
+    ? `: <b>${esc(O.name)}</b>${offIsDirty() ? ' <span class="bad">(unsaved changes)</span>'
+      : O.diskFile ? ` <span class="muted">(saved to ${esc(O.diskFile)})</span>`
+      : ' <span class="warn">(saved in this browser only)</span>'}`
     : (offIsDirty() ? ' <span class="bad">(unsaved)</span>' : '');
 }
 
 function offSyncInputs() {
-  $('offLand').value = toLocalInput(S.off.landMs);
+  $('offLand').value = toServerInput(S.off.landMs);
   $('offSupOff').value = S.off.supportOffset;
   $('defFilter').value = S.off.defFilter;
   syncRoleSeg();
@@ -570,20 +775,37 @@ function offPlanSave(asNew) {
   plansSet(plans);
   O.name = name;
   O.savedSnap = JSON.stringify(offSerialize());
+  if (!$('offPlanDisk').checked) O.diskFile = null;
   offSave();
   offRenderPlans();
-  $('offPlans').value = name;
+  $('offPlans').value = 'b:' + name;
   if ($('offPlanDisk').checked) offPlanSaveToDisk(name);
-  else flash(`Saved "${name}"`);
+  else flash(`Saved "${name}" in this browser only (tick "save to disk" to write ./plans)`, 4000);
 }
 
-function offPlanLoad(name) {
-  const plans = plansGet(), p = plans[name];
+// `value` is a dropdown value: "b:<name>" (browser) or "d:<file>" (./plans)
+async function offPlanLoad(value) {
+  let p, name;
+  if (value.startsWith('d:')) {
+    const file = value.slice(2);
+    try {
+      p = await (await fetch('plans/' + encodeURIComponent(file), { cache: 'no-store' })).json();
+      if (p?.format !== 'travian-off-plan') throw new Error('not a plan file');
+    } catch (e) {
+      alert(`Could not read plans/${file}: ${e.message}`);
+      return;
+    }
+    name = p.name || file.replace(/\.json$/, '');
+  } else {
+    name = value.slice(2);
+    p = plansGet()[name];
+  }
   if (!p) return;
   if (offIsDirty() && !confirm('The current plan has unsaved changes. Load anyway?')) return;
   const dropped = offApply(p);
   S.off.name = name;
   S.off.savedSnap = JSON.stringify(offSerialize());
+  S.off.diskFile = value.startsWith('d:') ? 'plans/' + value.slice(2) : null;
   offSyncInputs();
   offChanged();
   flash(`Loaded "${name}"` + (dropped ? `, ${dropped} villages no longer on the map` : ''));
@@ -605,6 +827,9 @@ async function offPlanSaveToDisk(name) {
     const res = await r.json().catch(() => ({}));
     if (!r.ok || !res.ok) throw new Error(res.error || `HTTP ${r.status}`);
     flash(`Saved "${name}" and wrote ${res.file}`);
+    S.off.diskFile = res.file;
+    offSave();
+    offRefreshDiskPlans();
   } catch (e) {
     console.warn(e);
     flash(`Saved "${name}" in the browser, but could not write to ./plans. Start the page with: python3 server.py`, 6000);
@@ -630,6 +855,7 @@ async function offPlanImport(file) {
     const dropped = offApply(o);
     S.off.name = null;                 // imported plans are unsaved until you save them
     S.off.savedSnap = null;
+    S.off.diskFile = null;
     offSyncInputs();
     offChanged();
     flash(`Imported "${o.name || file.name}". Click Save to keep it` + (dropped ? ` (${dropped} villages not on this map)` : ''));
@@ -672,12 +898,12 @@ function offInit() {
   document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => setTab(b.dataset.tab)));
 
   $('offLand').addEventListener('change', e => {
-    const ms = fromLocalInput(e.target.value);
+    const ms = fromServerInput(e.target.value);
     if (ms != null) { O.landMs = ms; offChanged(false); }
   });
   document.querySelectorAll('#offQuick button').forEach(b => b.addEventListener('click', () => {
     O.landMs = (O.landMs ?? Date.now()) + (+b.dataset.add) * 1000;
-    $('offLand').value = toLocalInput(O.landMs);
+    $('offLand').value = toServerInput(O.landMs);
     offChanged(false);
   }));
   $('offSupOff').addEventListener('input', e => {
@@ -778,16 +1004,27 @@ function offInit() {
     const v = S.byId.get(+tr.dataset.id);
     O.pickId = v.id; centerOn(v); offRenderPick(); offRenderMap();
   });
-  $('offCopy').addEventListener('click', () => copyText(offText()));
+  $('offCopy').addEventListener('click', offCopyDiscord);
   $('offCsv').addEventListener('click', offCsv);
 
   // plans
   $('offPlanSave').addEventListener('click', () => offPlanSave(false));
   $('offPlanSaveAs').addEventListener('click', () => offPlanSave(true));
   $('offPlanLoad').addEventListener('click', () => offPlanLoad($('offPlans').value));
-  $('offPlanDel').addEventListener('click', () => {
-    const name = $('offPlans').value, plans = plansGet();
-    if (!plans[name] || !confirm(`Delete saved plan "${name}"?`)) return;
+  $('offPlanDel').addEventListener('click', async () => {
+    const value = $('offPlans').value;
+    if (value.startsWith('d:')) {
+      const f = O.disk.plans.find(x => x.file === value.slice(2));
+      if (!f) return;
+      if (!O.disk.writable) { alert('Deleting files in ./plans needs the page to be started with python3 server.py'); return; }
+      if (!confirm(`Delete the file plans/${f.file}?`)) return;
+      const r = await fetch('api/plans/' + encodeURIComponent(f.file.replace(/\.json$/, '')), { method: 'DELETE' }).catch(() => null);
+      if (!r?.ok) { alert(`Could not delete plans/${f.file}`); return; }
+      flash(`Deleted plans/${f.file}`);
+      return offRefreshDiskPlans();
+    }
+    const name = value.slice(2), plans = plansGet();
+    if (!plans[name] || !confirm(`Delete "${name}" from this browser?`)) return;
     delete plans[name];
     plansSet(plans);
     if (O.name === name) { O.name = null; O.savedSnap = null; offSave(); }
@@ -796,11 +1033,11 @@ function offInit() {
   $('offPlanNew').addEventListener('click', () => {
     if (offIsDirty() && !confirm('The current plan has unsaved changes. Start a new one anyway?')) return;
     O.attackers = []; O.real = []; O.fake = []; O.assign.clear(); O.pickId = null;
-    O.name = null; O.savedSnap = null; O.defTarget = 'all';
+    O.name = null; O.savedSnap = null; O.diskFile = null; O.defTarget = 'all';
     offChanged();
   });
   $('offPlanExport').addEventListener('click', offPlanExport);
-  $('offPlanDisk').checked = lsGet('offPlanDisk') === '1';
+  $('offPlanDisk').checked = lsGet('offPlanDisk') !== '0';   // on by default
   $('offPlanDisk').addEventListener('change', e => lsSet('offPlanDisk', e.target.checked ? '1' : '0'));
   $('offPlanImport').addEventListener('change', e => {
     if (e.target.files[0]) offPlanImport(e.target.files[0]);
@@ -868,5 +1105,6 @@ function offInit() {
   offRenderLists();
   offRenderPick();
   offRenderPlans();
+  offRefreshDiskPlans();
   if (lsGet('activeTab') === 'off') setTab('off');
 }

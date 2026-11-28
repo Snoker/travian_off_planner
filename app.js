@@ -41,8 +41,9 @@ async function loadAll() {
       })));
     init(m, t, s);
   } catch (e) {
-    console.warn(e);
+    console.error(e);
     $('loadError').hidden = false;
+    $('loadErrorMsg').textContent = 'Error: ' + (e?.message || e);
     $('filePick').addEventListener('change', async ev => {
       const got = {};
       for (const f of ev.target.files) got[f.name] = JSON.parse(await f.text());
@@ -59,6 +60,8 @@ function init(mapJson, speedsJson, serverJson) {
   S.map = d;
   S.speeds = speedsJson;
   S.serverSpeed = serverJson.speed || 1;
+  setServerTz(serverJson.timezone);
+  document.querySelectorAll('.tzlabel').forEach(e => { e.textContent = S.tzLabel; });
   S.size = d.map?.size || 300;
   S.half = d.map?.half || S.size / 2;
 
@@ -227,35 +230,63 @@ function fmtDur(sec) {
   return (neg ? '−' : '') + h + ':' + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
 }
 function pad(n) { return String(n).padStart(2, '0'); }
-function toLocalInput(ms) {
-  const d = new Date(ms);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+
+// ---------- server time ----------
+// Every time shown or entered in the planner is "server time": the game server's fixed UTC offset
+// from server.json ("timezone": "GMT+2"), independent of the browser's own time zone.
+// Timestamps are stored internally as plain epoch milliseconds.
+function parseTzOffset(str) {
+  const m = String(str ?? '').trim().match(/^(?:GMT|UTC)?\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?$/i);
+  if (m) return (m[1] === '-' ? -1 : 1) * (+m[2] * 60 + +(m[3] || 0));
+  if (/^(GMT|UTC|Z)?$/i.test(String(str ?? '').trim()) && str != null) return 0;
+  return null;
 }
-function fromLocalInput(str) {
-  if (!str) return null;
-  const ms = new Date(str).getTime();
-  return isNaN(ms) ? null : ms;
+function setServerTz(str) {
+  const off = parseTzOffset(str);
+  if (off == null) console.warn('server.json: could not read timezone', str, '(using GMT+0)');
+  S.tzOffsetMin = off ?? 0;
+  const a = Math.abs(S.tzOffsetMin);
+  S.tzLabel = 'GMT' + (S.tzOffsetMin < 0 ? '-' : '+') + Math.floor(a / 60) + (a % 60 ? ':' + pad(a % 60) : '');
 }
+// date/time parts of `ms` in server time
+function srv(ms) {
+  const d = new Date(ms + S.tzOffsetMin * 60000);
+  return { Y: d.getUTCFullYear(), M: d.getUTCMonth() + 1, D: d.getUTCDate(), h: d.getUTCHours(), m: d.getUTCMinutes(), s: d.getUTCSeconds() };
+}
+function srvDayKey(ms) { const p = srv(ms); return `${p.Y}-${p.M}-${p.D}`; }
+function fmtTime(ms) { const p = srv(ms); return `${pad(p.h)}:${pad(p.m)}:${pad(p.s)}`; }
+// value for <input type="datetime-local">, in server time
+function toServerInput(ms) {
+  const p = srv(ms);
+  return `${p.Y}-${pad(p.M)}-${pad(p.D)}T${pad(p.h)}:${pad(p.m)}:${pad(p.s)}`;
+}
+// <input type="datetime-local"> value (server time) -> epoch ms
+function fromServerInput(str) {
+  const m = String(str || '').match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?/);
+  if (!m) return null;
+  return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0)) - S.tzOffsetMin * 60000;
+}
+// HH:MM:SS if today (server time), otherwise DD.MM HH:MM:SS
 function fmtClock(ms) {
-  const d = new Date(ms), now = new Date();
-  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-  if (d.toDateString() === now.toDateString()) return time;
-  return `${pad(d.getDate())}.${pad(d.getMonth() + 1)} ${time}`;
+  if (srvDayKey(ms) === srvDayKey(Date.now())) return fmtTime(ms);
+  const p = srv(ms);
+  return `${pad(p.D)}.${pad(p.M)} ${fmtTime(ms)}`;
 }
 
 function initTimes() {
   const now = Date.now();
   S.landMs = Math.ceil((now + 6 * 3600e3) / 3600e3) * 3600e3; // next full hour +6h
-  $('land').value = toLocalInput(S.landMs);
-  $('earliest').value = toLocalInput(now);
+  $('land').value = toServerInput(S.landMs);
+  $('earliest').value = toServerInput(now);
   $('earliest').disabled = true;
 }
 
 function tick() {
+  $('serverClock').textContent = fmtTime(Date.now());
   if (S.tab === 'off') return offTick();
   if (S.timeMode === 'within') return; // nothing time-dependent
   if (S.liveNow) {
-    $('earliest').value = toLocalInput(Date.now());
+    $('earliest').value = toServerInput(Date.now());
     recompute();
   } else {
     renderTable(); // countdowns
@@ -592,20 +623,20 @@ function bindUI() {
   $('ts').addEventListener('input', e => { S.ts = Math.max(0, +e.target.value || 0); recompute(); });
   $('filter').addEventListener('change', e => { S.filter = e.target.value; recompute(); });
 
-  $('land').addEventListener('change', e => { S.landMs = fromLocalInput(e.target.value); recompute(); });
+  $('land').addEventListener('change', e => { S.landMs = fromServerInput(e.target.value); recompute(); });
   document.querySelectorAll('#landBlock .quick button').forEach(b => b.addEventListener('click', () => {
     S.landMs = (S.landMs ?? Date.now()) + (+b.dataset.add) * 1000;
-    $('land').value = toLocalInput(S.landMs);
+    $('land').value = toServerInput(S.landMs);
     recompute();
   }));
   $('liveNow').addEventListener('change', e => {
     S.liveNow = e.target.checked;
     $('earliest').disabled = S.liveNow;
-    if (!S.liveNow) S.earliestMs = fromLocalInput($('earliest').value);
+    if (!S.liveNow) S.earliestMs = fromServerInput($('earliest').value);
     recompute();
   });
-  $('earliest').addEventListener('change', e => { S.earliestMs = fromLocalInput(e.target.value); recompute(); });
-  $('latest').addEventListener('change', e => { S.latestMs = fromLocalInput(e.target.value); recompute(); });
+  $('earliest').addEventListener('change', e => { S.earliestMs = fromServerInput(e.target.value); recompute(); });
+  $('latest').addEventListener('change', e => { S.latestMs = fromServerInput(e.target.value); recompute(); });
   $('clearLatest').addEventListener('click', () => { $('latest').value = ''; S.latestMs = null; recompute(); });
 
   $('results').tBodies[0].addEventListener('click', e => {
@@ -681,7 +712,7 @@ function restoreFromHash() {
   syncUnitSelect();
   syncTimeMode();
   $('within').value = fmtHMS(S.withinSec);
-  $('land').value = toLocalInput(S.landMs);
+  $('land').value = toServerInput(S.landMs);
   $('ts').value = S.ts;
   $('filter').value = S.filter;
   [...$('modeSeg').children].forEach(b => b.classList.toggle('on', b.dataset.mode === S.mode));

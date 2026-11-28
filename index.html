@@ -10,7 +10,10 @@
 <div id="app">
   <aside id="side">
     <div class="head">
-      <h1>Off Planner</h1>
+      <div>
+        <h1>Off Planner</h1>
+        <div class="srvclock" title="Current server time">Server time <b id="serverClock">--:--:--</b> <span class="tzlabel"></span></div>
+      </div>
       <div id="tabs" class="tabs">
         <button data-tab="reach" class="on">Reach</button>
         <button data-tab="off">Offense</button>
@@ -79,7 +82,7 @@
         <input id="latest" type="datetime-local" step="1">
         <button id="clearLatest" class="small">clear</button>
       </div>
-      <div class="muted small-text">Times are in your browser's local time zone.</div>
+      <div class="muted small-text">All times are server time (<span class="tzlabel"></span>).</div>
       </div>
     </section>
 
@@ -122,12 +125,13 @@
           <button id="offPlanExport" class="small" title="Download the plan as a .json file">Export file</button>
           <label class="btnlike small" title="Load a plan from a .json file">Import file<input id="offPlanImport" type="file" accept=".json,application/json" hidden></label>
         </div>
+        <div id="offDiskStatus" class="small-text bad" hidden></div>
       </section>
 
       <section class="box">
         <div class="row">
           <div style="flex:2">
-            <label class="lbl">Land at (T)</label>
+            <label class="lbl">Land at (T) · server time <span class="tzlabel"></span></label>
             <input id="offLand" type="datetime-local" step="1">
           </div>
           <div>
@@ -181,7 +185,7 @@
       <section class="box">
         <div id="offSummary" class="summary"></div>
         <div class="row" style="margin-bottom:6px">
-          <button id="offCopy" class="small">Copy as text</button>
+          <button id="offCopy" class="small" title="Aligned table in a code block, split into 2000-character messages if needed">Copy for Discord</button>
           <button id="offCsv" class="small">Download CSV</button>
         </div>
         <table id="offOut">
@@ -239,6 +243,7 @@
     <div id="tooltip" hidden></div>
     <div id="loadError" hidden>
       <p>Could not load <code>map.json</code> / <code>troops.json</code> / <code>server.json</code>.</p>
+      <p id="loadErrorMsg" class="bad"></p>
       <p>Start the planner with <code>python3 server.py</code> or pick the files:</p>
       <input id="filePick" type="file" multiple accept=".json">
     </div>
