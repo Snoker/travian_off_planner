@@ -3,7 +3,8 @@
 // Uses globals from app.js: S, $, el, esc, dist, travelSeconds, fmtDur, pad, toLocalInput,
 // fromLocalInput, searchVillages, centerOn, setView, hideTip, recompute, TRIBE_KEYS, NON_SENDER_PLAYERS.
 
-const OFF_KEY = 'travianOffPlan.v1';
+const OFF_KEY = 'travianOffPlan.v1';       // working copy (autosaved)
+const PLANS_KEY = 'travianOffPlans.v1';    // named saved plans
 const TYPE_LABEL = { real: 'REAL', support: 'SUPPORT', fake: 'FAKE' };
 const ROLE_LABEL = { att: 'Attacker', real: 'Real target', fake: 'Fake target' };
 
@@ -17,6 +18,14 @@ S.off = {
   fake: [],               // fake target village ids
   assign: new Set(),      // "attackerId-targetId"
   pickId: null,           // village shown in the inspect box
+  name: null,             // name of the saved plan this working copy belongs to
+  savedSnap: null,        // serialized plan at last save/load, to detect unsaved changes
+  defTarget: 'all',       // defense check: real target id or 'all'
+  defFilter: 'alliance',  // 'alliance' | 'player' | 'all'
+  defMap: true,           // highlight possible defenders on the map
+  defExcluded: new Set(), // deff unit ids hidden from the defense check (view preference)
+  defPopOn: false,        // only count defending villages with population > defPopMin
+  defPopMin: 200,
 };
 
 const aKey = (a, t) => a + '-' + t;
@@ -147,8 +156,10 @@ function offChanged(lists = true) {
   offRenderMatrix();
   offRenderOutput();
   offRenderPick();
+  offRenderDefense();
   offRenderMap();
   offSave();
+  offRenderPlans();
 }
 
 function offRenderLists() {
@@ -176,6 +187,13 @@ function offRenderLists() {
   }).join('') || '<span class="muted">None</span>';
   $('offReal').innerHTML = chips(O.real, 'real');
   $('offFake').innerHTML = chips(O.fake, 'fake');
+
+  if (O.defTarget !== 'all' && !O.real.includes(+O.defTarget)) O.defTarget = 'all';
+  $('defTarget').innerHTML = '<option value="all">All real targets</option>' + O.real.map((t, i) => {
+    const v = S.byId.get(t);
+    return `<option value="${t}">R${i + 1} ${esc(v.name)} (${v.x}|${v.y})</option>`;
+  }).join('');
+  $('defTarget').value = String(O.defTarget);
 }
 
 function offRenderMatrix() {
@@ -246,6 +264,8 @@ function offRenderMap() {
   const O = S.off;
   $('rings').innerHTML = '';
   const realS = new Set(O.real), fakeS = new Set(O.fake), attS = new Set(O.attackers.map(a => a.id));
+  const defS = new Set();
+  if (O.defMap) for (const t of defTargets()) for (const r of defFor(t)) defS.add(r.v.id);
   for (const v of S.villages) {
     const c = v.el.classList;
     c.remove('in', 'dim', 'hl');
@@ -253,6 +273,7 @@ function offRenderMap() {
     c.toggle('o-att', attS.has(v.id));
     c.toggle('o-real', realS.has(v.id));
     c.toggle('o-fake', fakeS.has(v.id));
+    c.toggle('o-def', defS.has(v.id));
   }
   const g = $('offLayer');
   g.innerHTML = '';
@@ -264,11 +285,117 @@ function offRenderMap() {
 
 function offClearMap() {
   $('offLayer').innerHTML = '';
-  for (const v of S.villages) v.el.classList.remove('o-att', 'o-real', 'o-fake');
+  for (const v of S.villages) v.el.classList.remove('o-att', 'o-real', 'o-fake', 'o-def');
 }
 
 function offTick() {
   offRenderOutput(); // countdowns
+  offTick.n = (offTick.n || 0) + 1;
+  if (offTick.n % 10 === 0) { offRenderDefense(); offRenderMap(); } // defenders drop out as time passes
+}
+
+// ----- defense check -----
+function defTargets() {
+  const O = S.off;
+  return O.defTarget === 'all' ? O.real : O.real.filter(t => t === +O.defTarget);
+}
+
+// Time window in which the defender can react for target `tId`:
+//   from  = when the first attack on that target is sent (the defender only sees it then), but never before now
+//   until = when the first attack on that target lands
+// Without any planned attack on the target it falls back to now .. T.
+function defWindow(tId) {
+  const O = S.off, now = Date.now();
+  const sends = offSends().filter(s => s.tv.id === tId);
+  if (!sends.length) return { from: now, until: O.landMs, firstSend: null, firstLand: null, attacks: 0 };
+  const firstSend = Math.min(...sends.map(s => s.send));
+  const firstLand = Math.min(...sends.map(s => s.land));
+  return { from: Math.max(now, firstSend), until: firstLand, firstSend, firstLand, attacks: sends.length };
+}
+
+// Villages that can get at least one defensive unit to target `tId` within its defWindow:
+// sent no earlier than the first attack on it is sent, arriving before the first attack lands.
+// Tournament Square is not known for defenders, so it is ignored (level 0).
+function defFor(tId, win = defWindow(tId)) {
+  const O = S.off, tv = S.byId.get(tId);
+  if (!tv || win.until == null) return [];
+  const avail = (win.until - win.from) / 1000;
+  if (avail <= 0) return [];
+  const out = [];
+  for (const v of S.villages) {
+    if (v === tv || !canSend(v)) continue;
+    if (O.defPopOn && !(v.pop > O.defPopMin)) continue;
+    if (O.defFilter === 'player' && v.pid !== tv.pid) continue;
+    if (O.defFilter === 'alliance' && (tv.aid ? v.aid !== tv.aid : v.pid !== tv.pid)) continue;
+    const d = dist(v, tv);
+    const units = tribeUnits(v).filter(u => u.type === 'deff' && !O.defExcluded.has(u.id))
+      .map(u => ({ u, t: travelSeconds(d, u.speed, 0) }))
+      .filter(x => x.t <= avail)
+      .sort((a, b) => a.t - b.t);
+    if (units.length) out.push({ v, d, units });
+  }
+  return out.sort((a, b) => a.d - b.d);
+}
+
+function buildDefUnitList() {
+  let html = '<div class="acts"><button data-act="all">All</button><button data-act="none">None</button></div>';
+  for (const k of Object.values(TRIBE_KEYS)) {
+    html += `<div class="tribe"><span>${k[0].toUpperCase() + k.slice(1)}</span></div>`;
+    for (const u of S.speeds.tribes[k].filter(x => x.type === 'deff')) {
+      html += `<label><input type="checkbox" value="${u.id}"> ${esc(u.name)} <span class="muted">${u.speed}</span></label>`;
+    }
+  }
+  $('defUnitList').innerHTML = html;
+  syncDefUnitList();
+}
+
+function syncDefUnitList() {
+  const ex = S.off.defExcluded;
+  $('defUnitList').querySelectorAll('input').forEach(cb => { cb.checked = !ex.has(+cb.value); });
+  const deff = Object.values(TRIBE_KEYS).flatMap(k => S.speeds.tribes[k].filter(u => u.type === 'deff'));
+  const hidden = deff.filter(u => ex.has(u.id));
+  $('defUnitSummary').textContent = !hidden.length ? 'All defensive units'
+    : hidden.length === deff.length ? 'No units selected'
+    : 'All except ' + hidden.map(u => u.name).join(', ');
+  $('defUnitSummary').title = $('defUnitSummary').textContent;
+  lsSet('defExcluded', JSON.stringify([...ex]));
+}
+
+function offRenderDefense() {
+  const O = S.off, tb = $('defOut').tBodies[0];
+  if (!O.real.length) {
+    $('defSummary').innerHTML = '<span class="muted">Add real targets to check their possible defense.</span>';
+    tb.innerHTML = '';
+    return;
+  }
+  let rows = '', total = 0;
+  const summary = [];
+  for (const t of defTargets()) {
+    const tv = S.byId.get(t), win = defWindow(t), list = defFor(t, win);
+    const players = new Set(list.map(r => r.v.pid)).size;
+    total += list.length;
+    const scope = O.defFilter === 'all' ? 'all players'
+      : O.defFilter === 'player' || !tv.aid ? esc(tv.player) : '[' + esc(tv.alliance) + ']';
+    summary.push(`<b>${esc(tv.name)}</b>: ${list.length} villages, ${players} players`);
+    rows += `<tr class="grp"><td colspan="4">${esc(tv.name)} (${tv.x}|${tv.y}) · ${esc(tv.player)}${tv.alliance ? ' [' + esc(tv.alliance) + ']' : ''}
+      <span class="muted">· ${list.length} possible defending villages from ${scope}${O.defPopOn ? ` with pop > ${O.defPopMin}` : ""}</span>
+      <div class="sub">${win.attacks
+        ? `First attack sent ${fmtFull(win.firstSend)}${win.firstSend < Date.now() ? ' (already out, counting from now)' : ''}, ` +
+          `first lands ${fmtFull(win.firstLand)}. Defense must leave after ${fmtFull(win.from)} and arrive before it lands ` +
+          `(${fmtDur((win.until - win.from) / 1000)} to react).`
+        : '<span class="bad">No attacks assigned to this target yet</span>, so counting from now until T.'}</div></td></tr>`;
+    rows += list.map(r => `<tr data-id="${r.v.id}">
+      <td class="name" title="${esc(r.v.name)}">${esc(r.v.name)}<div class="sub">(${r.v.x}|${r.v.y})</div></td>
+      <td><span style="color:${COLORS[r.v.rel]}">${esc(r.v.player)}</span><div class="sub">${esc(r.v.alliance)}</div></td>
+      <td>${r.d.toFixed(1)}</td>
+      <td class="units">${r.units.map(x =>
+        `<span class="du">${esc(x.u.name)} <b>${fmtDur(x.t)}</b> <span class="muted">by ${fmtFull(win.until - x.t * 1000)}</span></span>`).join('')}</td>
+    </tr>`).join('');
+  }
+  $('defSummary').innerHTML = `<span class="big">${total}</span> possible defending villages · ` +
+    `<span class="muted">sent after the first attack on the target is sent, arriving before it lands</span>` +
+    (summary.length > 1 ? '<br>' + summary.join(' · ') : '');
+  tb.innerHTML = rows;
 }
 
 // ----- export -----
@@ -332,47 +459,182 @@ async function copyText(txt) {
   flash('Plan copied to clipboard');
 }
 
-function flash(msg) {
+function flash(msg, ms = 2200) {
   let t = $('toast');
   if (!t) { t = document.createElement('div'); t.id = 'toast'; document.body.appendChild(t); }
   t.textContent = msg;
   t.classList.add('show');
   clearTimeout(flash._t);
-  flash._t = setTimeout(() => t.classList.remove('show'), 2200);
+  flash._t = setTimeout(() => t.classList.remove('show'), ms);
 }
 
 // ----- persistence -----
-function offSave() {
+function offSerialize() {
   const O = S.off;
-  lsSet(OFF_KEY, JSON.stringify({
-    landMs: O.landMs, supportOffset: O.supportOffset, role: O.role,
-    attackers: O.attackers, real: O.real, fake: O.fake, assign: [...O.assign],
-  }));
+  return {
+    landMs: O.landMs, supportOffset: O.supportOffset,
+    attackers: O.attackers, real: O.real, fake: O.fake, assign: [...O.assign].sort(),
+    defFilter: O.defFilter,
+  };
+}
+
+// Load a plan object into the working copy. Villages that are no longer on the map are dropped.
+// Returns the number of dropped villages.
+function offApply(o) {
+  const O = S.off, ok = id => S.byId.has(id);
+  let dropped = 0;
+  if (typeof o.landMs === 'number') O.landMs = o.landMs;
+  if (typeof o.supportOffset === 'number') O.supportOffset = o.supportOffset;
+  if (['alliance', 'player', 'all'].includes(o.defFilter)) O.defFilter = o.defFilter;
+  const att = (o.attackers || []).filter(a => ok(a.id) && canSend(S.byId.get(a.id)));
+  dropped += (o.attackers || []).length - att.length;
+  O.attackers = att.map(a => {
+    const v = S.byId.get(a.id), ids = new Set(tribeUnits(v).map(u => u.id));
+    return {
+      id: a.id,
+      realUnit: ids.has(a.realUnit) ? a.realUnit : defaultUnit(v),
+      fakeUnit: ids.has(a.fakeUnit) ? a.fakeUnit : defaultUnit(v),
+      ts: Math.max(0, Math.min(20, +a.ts || 0)),
+      support: !!a.support,
+    };
+  });
+  O.real = (o.real || []).filter(ok);
+  O.fake = (o.fake || []).filter(ok);
+  dropped += (o.real || []).length - O.real.length + (o.fake || []).length - O.fake.length;
+  O.assign = new Set((o.assign || []).filter(k => typeof k === 'string'));
+  O.defTarget = 'all';
+  O.pickId = null;
+  return dropped;
+}
+
+// working copy (survives reloads)
+function offSave() {
+  lsSet(OFF_KEY, JSON.stringify({ ...offSerialize(), role: S.off.role, name: S.off.name, savedSnap: S.off.savedSnap }));
 }
 
 function offLoad() {
   try {
     const o = JSON.parse(lsGet(OFF_KEY) || 'null');
     if (!o) return;
-    const O = S.off, ok = id => S.byId.has(id);
-    if (typeof o.landMs === 'number') O.landMs = o.landMs;
-    if (typeof o.supportOffset === 'number') O.supportOffset = o.supportOffset;
-    if (ROLE_LABEL[o.role]) O.role = o.role;
-    O.attackers = (o.attackers || []).filter(a => ok(a.id) && canSend(S.byId.get(a.id))).map(a => {
-      const v = S.byId.get(a.id), ids = new Set(tribeUnits(v).map(u => u.id));
-      return {
-        id: a.id,
-        realUnit: ids.has(a.realUnit) ? a.realUnit : defaultUnit(v),
-        fakeUnit: ids.has(a.fakeUnit) ? a.fakeUnit : defaultUnit(v),
-        ts: Math.max(0, Math.min(20, +a.ts || 0)),
-        support: !!a.support,
-      };
-    });
-    O.real = (o.real || []).filter(ok);
-    O.fake = (o.fake || []).filter(ok);
-    O.assign = new Set((o.assign || []).filter(k => typeof k === 'string'));
+    offApply(o);
+    if (ROLE_LABEL[o.role]) S.off.role = o.role;
+    S.off.name = typeof o.name === 'string' ? o.name : null;
+    S.off.savedSnap = typeof o.savedSnap === 'string' ? o.savedSnap : null;
   } catch (e) {
-    console.warn('Could not load saved plan', e);
+    console.warn('Could not load working plan', e);
+  }
+}
+
+// named plans
+function plansGet() {
+  try { return JSON.parse(lsGet(PLANS_KEY) || '{}') || {}; } catch { return {}; }
+}
+function plansSet(p) { lsSet(PLANS_KEY, JSON.stringify(p)); }
+
+function offIsDirty() {
+  const O = S.off;
+  if (!O.name) return O.attackers.length + O.real.length + O.fake.length > 0;
+  return JSON.stringify(offSerialize()) !== O.savedSnap;
+}
+
+function offRenderPlans() {
+  const O = S.off, plans = plansGet();
+  const names = Object.keys(plans).sort((a, b) => (plans[b].savedAt || 0) - (plans[a].savedAt || 0));
+  const sel = $('offPlans'), keep = sel.value;
+  sel.innerHTML = names.length
+    ? names.map(n => `<option value="${esc(n)}">${esc(n)} · land ${plans[n].landMs ? fmtFull(plans[n].landMs) : '?'}</option>`).join('')
+    : '<option value="">No saved plans</option>';
+  sel.value = names.includes(keep) ? keep : (O.name && names.includes(O.name) ? O.name : (names[0] || ''));
+  $('offPlanName').innerHTML = O.name
+    ? `: <b>${esc(O.name)}</b>${offIsDirty() ? ' <span class="bad">(unsaved changes)</span>' : ' <span class="muted">(saved)</span>'}`
+    : (offIsDirty() ? ' <span class="bad">(unsaved)</span>' : '');
+}
+
+function offSyncInputs() {
+  $('offLand').value = toLocalInput(S.off.landMs);
+  $('offSupOff').value = S.off.supportOffset;
+  $('defFilter').value = S.off.defFilter;
+  syncRoleSeg();
+}
+
+function offPlanSave(asNew) {
+  const O = S.off, plans = plansGet();
+  let name = O.name;
+  if (asNew || !name) {
+    const suggestion = O.name ? O.name + ' (copy)' : `Op ${fmtFull(O.landMs)}`;
+    name = prompt('Plan name:', suggestion);
+    if (!name || !(name = name.trim())) return;
+    if (plans[name] && !confirm(`A plan named "${name}" already exists. Overwrite it?`)) return;
+  }
+  plans[name] = { ...offSerialize(), savedAt: Date.now() };
+  plansSet(plans);
+  O.name = name;
+  O.savedSnap = JSON.stringify(offSerialize());
+  offSave();
+  offRenderPlans();
+  $('offPlans').value = name;
+  if ($('offPlanDisk').checked) offPlanSaveToDisk(name);
+  else flash(`Saved "${name}"`);
+}
+
+function offPlanLoad(name) {
+  const plans = plansGet(), p = plans[name];
+  if (!p) return;
+  if (offIsDirty() && !confirm('The current plan has unsaved changes. Load anyway?')) return;
+  const dropped = offApply(p);
+  S.off.name = name;
+  S.off.savedSnap = JSON.stringify(offSerialize());
+  offSyncInputs();
+  offChanged();
+  flash(`Loaded "${name}"` + (dropped ? `, ${dropped} villages no longer on the map` : ''));
+}
+
+function offPlanFileData() {
+  const O = S.off;
+  return { format: 'travian-off-plan', version: 1, name: O.name || 'plan', exportedAt: Date.now(), ...offSerialize() };
+}
+
+// Write the plan to ./plans/<name>.json through server.py (no download dialog).
+async function offPlanSaveToDisk(name) {
+  try {
+    const r = await fetch('api/plans/' + encodeURIComponent(name), {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(offPlanFileData()),
+    });
+    const res = await r.json().catch(() => ({}));
+    if (!r.ok || !res.ok) throw new Error(res.error || `HTTP ${r.status}`);
+    flash(`Saved "${name}" and wrote ${res.file}`);
+  } catch (e) {
+    console.warn(e);
+    flash(`Saved "${name}" in the browser, but could not write to ./plans. Start the page with: python3 server.py`, 6000);
+  }
+}
+
+function offPlanExport() {
+  const O = S.off;
+  const data = offPlanFileData();
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = (O.name || 'attack_plan').replace(/[^\w.-]+/g, '_') + '.json';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+async function offPlanImport(file) {
+  try {
+    const o = JSON.parse(await file.text());
+    if (o.format !== 'travian-off-plan') throw new Error('not a plan file');
+    if (offIsDirty() && !confirm('The current plan has unsaved changes. Import anyway?')) return;
+    const dropped = offApply(o);
+    S.off.name = null;                 // imported plans are unsaved until you save them
+    S.off.savedSnap = null;
+    offSyncInputs();
+    offChanged();
+    flash(`Imported "${o.name || file.name}". Click Save to keep it` + (dropped ? ` (${dropped} villages not on this map)` : ''));
+  } catch (e) {
+    alert('Could not import plan: ' + e.message);
   }
 }
 
@@ -405,9 +667,7 @@ function offInit() {
   const O = S.off;
   O.landMs = S.landMs;
   offLoad();
-  $('offLand').value = toLocalInput(O.landMs);
-  $('offSupOff').value = O.supportOffset;
-  syncRoleSeg();
+  offSyncInputs();
 
   document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => setTab(b.dataset.tab)));
 
@@ -520,13 +780,93 @@ function offInit() {
   });
   $('offCopy').addEventListener('click', () => copyText(offText()));
   $('offCsv').addEventListener('click', offCsv);
-  $('offReset').addEventListener('click', () => {
-    if (!confirm('Clear all attackers, targets and assignments?')) return;
+
+  // plans
+  $('offPlanSave').addEventListener('click', () => offPlanSave(false));
+  $('offPlanSaveAs').addEventListener('click', () => offPlanSave(true));
+  $('offPlanLoad').addEventListener('click', () => offPlanLoad($('offPlans').value));
+  $('offPlanDel').addEventListener('click', () => {
+    const name = $('offPlans').value, plans = plansGet();
+    if (!plans[name] || !confirm(`Delete saved plan "${name}"?`)) return;
+    delete plans[name];
+    plansSet(plans);
+    if (O.name === name) { O.name = null; O.savedSnap = null; offSave(); }
+    offRenderPlans();
+  });
+  $('offPlanNew').addEventListener('click', () => {
+    if (offIsDirty() && !confirm('The current plan has unsaved changes. Start a new one anyway?')) return;
     O.attackers = []; O.real = []; O.fake = []; O.assign.clear(); O.pickId = null;
+    O.name = null; O.savedSnap = null; O.defTarget = 'all';
     offChanged();
+  });
+  $('offPlanExport').addEventListener('click', offPlanExport);
+  $('offPlanDisk').checked = lsGet('offPlanDisk') === '1';
+  $('offPlanDisk').addEventListener('change', e => lsSet('offPlanDisk', e.target.checked ? '1' : '0'));
+  $('offPlanImport').addEventListener('change', e => {
+    if (e.target.files[0]) offPlanImport(e.target.files[0]);
+    e.target.value = '';
+  });
+
+  // defense check
+  $('defTarget').addEventListener('change', e => {
+    O.defTarget = e.target.value === 'all' ? 'all' : +e.target.value;
+    offRenderDefense(); offRenderMap();
+  });
+  $('defFilter').addEventListener('change', e => { O.defFilter = e.target.value; offChanged(false); });
+  $('defMap').addEventListener('change', e => { O.defMap = e.target.checked; offRenderMap(); });
+  try { O.defExcluded = new Set((JSON.parse(lsGet('defExcluded') || '[]') || []).map(Number)); } catch { /* ignore */ }
+  buildDefUnitList();
+
+  // population filter (view preference)
+  O.defPopOn = lsGet('defPopOn') === '1';
+  const savedPop = parseInt(lsGet('defPopMin'), 10);
+  if (savedPop >= 0) O.defPopMin = savedPop;
+  const syncPop = () => {
+    $('defPopOn').checked = O.defPopOn;
+    $('defPop').hidden = $('defPopUnit').hidden = !O.defPopOn;
+    $('defPop').value = O.defPopMin;
+  };
+  syncPop();
+  $('defPopOn').addEventListener('change', e => {
+    O.defPopOn = e.target.checked;
+    lsSet('defPopOn', O.defPopOn ? '1' : '0');
+    syncPop();
+    if (O.defPopOn) $('defPop').focus();
+    offRenderDefense(); offRenderMap();
+  });
+  $('defPop').addEventListener('input', e => {
+    O.defPopMin = Math.max(0, Math.floor(+e.target.value || 0));
+    lsSet('defPopMin', String(O.defPopMin));
+    offRenderDefense(); offRenderMap();
+  });
+  $('defUnitList').addEventListener('change', e => {
+    const id = +e.target.value;
+    if (e.target.checked) O.defExcluded.delete(id); else O.defExcluded.add(id);
+    syncDefUnitList();
+    offRenderDefense(); offRenderMap();
+  });
+  $('defUnitList').addEventListener('click', e => {
+    const act = e.target.dataset?.act;
+    if (!act) return;
+    e.preventDefault();
+    O.defExcluded = act === 'none'
+      ? new Set(Object.values(TRIBE_KEYS).flatMap(k => S.speeds.tribes[k].filter(u => u.type === 'deff').map(u => u.id)))
+      : new Set();
+    syncDefUnitList();
+    offRenderDefense(); offRenderMap();
+  });
+  document.addEventListener('click', e => {
+    if (!$('defUnitDrop').contains(e.target)) $('defUnitDrop').open = false;
+  });
+  $('defOut').tBodies[0].addEventListener('click', e => {
+    const tr = e.target.closest('tr[data-id]');
+    if (!tr) return;
+    const v = S.byId.get(+tr.dataset.id);
+    O.pickId = v.id; centerOn(v); offRenderPick(); offRenderMap();
   });
 
   offRenderLists();
   offRenderPick();
+  offRenderPlans();
   if (lsGet('activeTab') === 'off') setTab('off');
 }

@@ -20,7 +20,7 @@ const S = {
   villages: [], byId: new Map(),
   selectedId: null, highlightId: null,
   mode: 'attackers',
-  units: new Set([8, 18, 28]),      // selected unit ids from troop_speeds.json (default: catapults)
+  units: new Set([8, 18, 28]),      // selected unit ids from troops.json (default: catapults)
   timeMode: 'land',                 // 'land' (land at T) | 'within' (reaches within X)
   withinSec: 3600,
   ts: 0, filter: 'all',
@@ -35,7 +35,7 @@ const $ = id => document.getElementById(id);
 async function loadAll() {
   try {
     const [m, t, s] = await Promise.all(
-      ['map.json', 'troop_speeds.json', 'server.json'].map(f => fetch(f).then(r => {
+      ['map.json', 'troops.json', 'server.json'].map(f => fetch(f).then(r => {
         if (!r.ok) throw new Error(f + ': ' + r.status);
         return r.json();
       })));
@@ -46,10 +46,10 @@ async function loadAll() {
     $('filePick').addEventListener('change', async ev => {
       const got = {};
       for (const f of ev.target.files) got[f.name] = JSON.parse(await f.text());
-      if (got['map.json'] && got['troop_speeds.json']) {
+      if (got['map.json'] && got['troops.json']) {
         $('loadError').hidden = true;
-        init(got['map.json'], got['troop_speeds.json'], got['server.json'] || { speed: 1 });
-      } else alert('Please select at least map.json and troop_speeds.json');
+        init(got['map.json'], got['troops.json'], got['server.json'] || { speed: 1 });
+      } else alert('Please select at least map.json and troops.json');
     });
   }
 }
@@ -115,12 +115,14 @@ function allUnitIds() {
 
 function buildUnitSelect() {
   const list = $('unitList');
-  let html = '<div class="acts"><button data-act="all">All</button><button data-act="none">None</button></div>';
+  let html = '<div class="acts"><button data-act="all">All</button><button data-act="off">Off</button>' +
+    '<button data-act="deff">Deff</button><button data-act="none">None</button></div>';
   for (const k of Object.values(TRIBE_KEYS)) {
     html += `<div class="tribe"><span>${k[0].toUpperCase() + k.slice(1)}</span>` +
       `<button data-act="tribe" data-tribe="${k}" title="Toggle all ${k}">all</button></div>`;
     for (const u of S.speeds.tribes[k]) {
-      html += `<label><input type="checkbox" value="${u.id}"> ${esc(u.name)} <span class="muted">${u.speed}</span></label>`;
+      html += `<label><input type="checkbox" value="${u.id}"> ${esc(u.name)}` +
+        `<span class="utype ${u.type}">${u.type || ''}</span> <span class="muted">${u.speed}</span></label>`;
     }
   }
   list.innerHTML = html;
@@ -559,7 +561,9 @@ function bindUI() {
       const allOn = ids.every(id => S.units.has(id));
       ids.forEach(id => allOn ? S.units.delete(id) : S.units.add(id));
     } else {
-      S.units = act === 'all' ? new Set(allUnitIds()) : new Set();
+      const all = Object.values(TRIBE_KEYS).flatMap(k => S.speeds.tribes[k]);
+      S.units = new Set(act === 'all' ? all.map(u => u.id)
+        : act === 'off' || act === 'deff' ? all.filter(u => u.type === act).map(u => u.id) : []);
     }
     syncUnitSelect();
     recompute();

@@ -35,7 +35,7 @@
       <label class="lbl">Units <span class="muted">(group moves at slowest)</span></label>
       <details id="unitDrop" class="drop">
         <summary id="unitSummary">Select units</summary>
-        <div id="unitList"></div>
+        <div id="unitList" class="droplist"></div>
       </details>
 
       <div class="row">
@@ -107,6 +107,24 @@
 
     <div id="tabOff" class="tabpane scroll" hidden>
       <section class="box">
+        <label class="lbl">Plan<span id="offPlanName"></span></label>
+        <div class="row">
+          <select id="offPlans"></select>
+          <button id="offPlanLoad" class="small">Load</button>
+          <button id="offPlanDel" class="small">Delete</button>
+        </div>
+        <div class="row" style="margin-top:4px">
+          <button id="offPlanSave" class="small">Save</button>
+          <button id="offPlanSaveAs" class="small">Save as…</button>
+          <button id="offPlanNew" class="small">New</button>
+          <label class="chk" title="Also write the plan to ./plans/&lt;name&gt;.json every time you save (needs python3 server.py)"><input id="offPlanDisk" type="checkbox"> save to disk</label>
+          <span style="flex:1"></span>
+          <button id="offPlanExport" class="small" title="Download the plan as a .json file">Export file</button>
+          <label class="btnlike small" title="Load a plan from a .json file">Import file<input id="offPlanImport" type="file" accept=".json,application/json" hidden></label>
+        </div>
+      </section>
+
+      <section class="box">
         <div class="row">
           <div style="flex:2">
             <label class="lbl">Land at (T)</label>
@@ -165,11 +183,43 @@
         <div class="row" style="margin-bottom:6px">
           <button id="offCopy" class="small">Copy as text</button>
           <button id="offCsv" class="small">Download CSV</button>
-          <span style="flex:1"></span>
-          <button id="offReset" class="small">Reset plan</button>
         </div>
         <table id="offOut">
           <thead><tr><th>Send at</th><th>In</th><th>From</th><th>To</th><th>Type</th><th>Unit / travel</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </section>
+
+      <section class="box">
+        <label class="lbl">Defense check: who can reinforce the real targets before T</label>
+        <div class="row">
+          <div>
+            <label class="lbl">Target</label>
+            <select id="defTarget"></select>
+          </div>
+          <div>
+            <label class="lbl">Defenders from</label>
+            <select id="defFilter">
+              <option value="alliance">Target's alliance</option>
+              <option value="player">Target's player only</option>
+              <option value="all">All players</option>
+            </select>
+          </div>
+        </div>
+        <label class="lbl">Defensive units to include</label>
+        <details id="defUnitDrop" class="drop">
+          <summary id="defUnitSummary">All defensive units</summary>
+          <div id="defUnitList" class="droplist"></div>
+        </details>
+        <div class="row" style="margin-top:6px">
+          <label class="chk"><input id="defPopOn" type="checkbox"> only villages above</label>
+          <input id="defPop" type="number" min="0" step="1" value="200" style="width:80px" hidden>
+          <span id="defPopUnit" class="muted" hidden>pop</span>
+        </div>
+        <label class="chk" style="margin:6px 0"><input id="defMap" type="checkbox" checked> show defenders on map (green ring)</label>
+        <div id="defSummary" class="summary"></div>
+        <table id="defOut">
+          <thead><tr><th>Village</th><th>Player</th><th>Dist</th><th>Defensive units that arrive in time · travel · latest send</th></tr></thead>
           <tbody></tbody>
         </table>
       </section>
@@ -188,8 +238,8 @@
     <div id="coordReadout"></div>
     <div id="tooltip" hidden></div>
     <div id="loadError" hidden>
-      <p>Could not load <code>map.json</code> / <code>troop_speeds.json</code> / <code>server.json</code>.</p>
-      <p>Serve the folder (e.g. <code>python3 -m http.server</code>) or pick the files:</p>
+      <p>Could not load <code>map.json</code> / <code>troops.json</code> / <code>server.json</code>.</p>
+      <p>Start the planner with <code>python3 server.py</code> or pick the files:</p>
       <input id="filePick" type="file" multiple accept=".json">
     </div>
   </main>

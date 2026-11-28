@@ -1,0 +1,49 @@
+{
+    "version": "T3.5",
+    "unit": "fields_per_hour",
+    "type_values": "off = offensive / utility units, deff = defensive units",
+    "notes": [
+        "Base speeds on a 1x server. On speed servers, multiply by the server's troop-speed factor.",
+        "Tournament Square: +10% speed per level for the distance beyond the first 30 fields.",
+        "A group of troops moves at the speed of its slowest unit.",
+        "T3.5 hero moves at the speed of the unit type it was created from."
+    ],
+    "tribes": {
+        "romans": [
+            { "id": 1,  "name": "Legionnaire",         "speed": 6, "type": "deff" },
+            { "id": 2,  "name": "Praetorian",          "speed": 5, "type": "deff" },
+            { "id": 3,  "name": "Imperian",            "speed": 7, "type": "off" },
+            { "id": 4,  "name": "Equites Legati",      "speed": 16, "type": "off" },
+            { "id": 5,  "name": "Equites Imperatoris", "speed": 14, "type": "deff" },
+            { "id": 6,  "name": "Equites Caesaris",    "speed": 10, "type": "off" },
+            { "id": 7,  "name": "Battering Ram",       "speed": 4, "type": "off" },
+            { "id": 8,  "name": "Fire Catapult",       "speed": 3, "type": "off" },
+            { "id": 9,  "name": "Senator",             "speed": 4, "type": "off" },
+            { "id": 10, "name": "Settler",             "speed": 5, "type": "off" }
+        ],
+        "teutons": [
+            { "id": 11, "name": "Clubswinger",         "speed": 7, "type": "off" },
+            { "id": 12, "name": "Spearman",            "speed": 7, "type": "deff" },
+            { "id": 13, "name": "Axeman",              "speed": 6, "type": "off" },
+            { "id": 14, "name": "Scout",               "speed": 9, "type": "off" },
+            { "id": 15, "name": "Paladin",             "speed": 10, "type": "deff" },
+            { "id": 16, "name": "Teutonic Knight",     "speed": 9, "type": "off" },
+            { "id": 17, "name": "Ram",                 "speed": 4, "type": "off" },
+            { "id": 18, "name": "Catapult",            "speed": 3, "type": "off" },
+            { "id": 19, "name": "Chief",               "speed": 4, "type": "off" },
+            { "id": 20, "name": "Settler",             "speed": 5, "type": "off" }
+        ],
+        "gauls": [
+            { "id": 21, "name": "Phalanx",             "speed": 7, "type": "deff" },
+            { "id": 22, "name": "Swordsman",           "speed": 6, "type": "off" },
+            { "id": 23, "name": "Pathfinder",          "speed": 17, "type": "off" },
+            { "id": 24, "name": "Theutates Thunder",   "speed": 19, "type": "off" },
+            { "id": 25, "name": "Druidrider",          "speed": 16, "type": "deff" },
+            { "id": 26, "name": "Haeduan",             "speed": 13, "type": "deff" },
+            { "id": 27, "name": "Ram",                 "speed": 4, "type": "off" },
+            { "id": 28, "name": "Trebuchet",           "speed": 3, "type": "off" },
+            { "id": 29, "name": "Chieftain",           "speed": 5, "type": "off" },
+            { "id": 30, "name": "Settler",             "speed": 5, "type": "off" }
+        ]
+    }
+}
