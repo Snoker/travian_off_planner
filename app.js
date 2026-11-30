@@ -445,7 +445,18 @@ function centerOn(v) {
   setView(v.x - S.view.w / 2, -v.y - S.view.h / 2, S.view.w, S.view.h);
 }
 
+const VILLAGE_URL = 'https://s1.nexian.world/village3.php?id=';
+
 function onVillageClick(id, e) {
+  if (e.shiftKey) {
+    // Browsers treat Shift held during window.open as "new window". Opening
+    // outside the event handler drops the modifier, so it opens as a tab.
+    setTimeout(() => {
+      const w = window.open(VILLAGE_URL + id, '_blank');
+      if (w) w.opener = null;
+    });
+    return;
+  }
   if (S.tab === 'off') offMapClick(id, e);
   else select(id);
 }
