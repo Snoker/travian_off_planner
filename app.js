@@ -12,6 +12,7 @@ const LEGEND = [
   ['war', 'War'], ['other', 'Others'], ['natars', 'Natars / MH'],
 ];
 const SVGNS = 'http://www.w3.org/2000/svg';
+const VILLAGE_URL = 'https://s1.nexian.world/village3.php?id=';
 
 // ---------- state ----------
 const S = {
@@ -357,7 +358,11 @@ function buildMap() {
     });
     c.dataset.id = v.id;
     v.el = c;
-    vg.appendChild(c);
+    // Real link so middle-click opens the village page in a background tab.
+    // Left clicks are cancelled in setupPanZoom.
+    const a = el('a', { href: VILLAGE_URL + v.id, target: '_blank', rel: 'noopener', tabindex: -1 });
+    a.appendChild(c);
+    vg.appendChild(a);
   });
 
   fitView();
@@ -407,7 +412,15 @@ function setupPanZoom(svg) {
     setView(p.x - (p.x - S.view.x) * k, p.y - (p.y - S.view.y) * k, S.view.w * k, S.view.h * k);
   }, { passive: false });
 
+  // Dots are links: stop left clicks (any modifier) from following them, and
+  // stop the browser dragging a link instead of panning the map.
+  svg.addEventListener('click', e => { if (e.target.closest('a')) e.preventDefault(); });
+  svg.addEventListener('dragstart', e => e.preventDefault());
+
   svg.addEventListener('pointerdown', e => {
+    // Only the left button pans/selects. Capturing other buttons would steal
+    // the middle-click from the link.
+    if (e.button !== 0) return;
     drag = { sx: e.clientX, sy: e.clientY, vx: S.view.x, vy: S.view.y, moved: false };
     svg.setPointerCapture(e.pointerId);
   });
@@ -430,6 +443,7 @@ function setupPanZoom(svg) {
     else hideTip();
   });
   svg.addEventListener('pointerup', e => {
+    if (e.button !== 0) return;
     svg.classList.remove('dragging');
     const wasDrag = drag?.moved;
     drag = null;
@@ -445,18 +459,7 @@ function centerOn(v) {
   setView(v.x - S.view.w / 2, -v.y - S.view.h / 2, S.view.w, S.view.h);
 }
 
-const VILLAGE_URL = 'https://s1.nexian.world/village3.php?id=';
-
 function onVillageClick(id, e) {
-  if (e.shiftKey) {
-    // Browsers treat Shift held during window.open as "new window". Opening
-    // outside the event handler drops the modifier, so it opens as a tab.
-    setTimeout(() => {
-      const w = window.open(VILLAGE_URL + id, '_blank');
-      if (w) w.opener = null;
-    });
-    return;
-  }
   if (S.tab === 'off') offMapClick(id, e);
   else select(id);
 }

@@ -879,7 +879,7 @@ function setTab(t) {
 }
 
 function offMapClick(id, e) {
-  if (e.ctrlKey || e.metaKey) offToggle(id, S.off.role);
+  if (e.ctrlKey || e.metaKey || e.shiftKey) offToggle(id, S.off.role);
   S.off.pickId = id;
   offRenderPick();
   offRenderMap();

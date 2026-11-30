@@ -68,7 +68,7 @@ Example: Clubswinger (base 7 fields/h), 9 fields, 3x server → 9 / 21 h = **0:2
 
 ## Reach tab
 
-1. Click a village on the map, or search for one by name, player or coordinates. Shift+click a village on either tab to open its page on the game server in a new tab.
+1. Click a village on the map, or search for one by name, player or coordinates. Middle-click a village on either tab to open its page on the game server in a background tab.
 2. Pick a mode:
    - **Who can reach it**: villages that can get there.
    - **What it can reach**: villages it can get to.
