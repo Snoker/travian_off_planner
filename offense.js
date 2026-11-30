@@ -1033,6 +1033,13 @@ function offInit() {
     O.name = null; O.savedSnap = null; O.diskFile = null; O.defTarget = 'all';
     offChanged();
   });
+  $('resetAll').addEventListener('click', () => {
+    if (!confirm('Clear everything and start from scratch?\n\nThe current plan, selections and filters are reset. Saved plans are kept.')) return;
+    try {
+      for (const k of Object.keys(localStorage)) if (k !== PLANS_KEY && k !== 'offPlanDisk') localStorage.removeItem(k);
+    } catch { /* storage unavailable */ }
+    location.replace(location.pathname + location.search);   // drop the #hash state and reload
+  });
   $('offPlanExport').addEventListener('click', offPlanExport);
   $('offPlanDisk').checked = lsGet('offPlanDisk') !== '0';   // on by default
   $('offPlanDisk').addEventListener('change', e => lsSet('offPlanDisk', e.target.checked ? '1' : '0'));
