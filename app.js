@@ -352,10 +352,9 @@ function buildMap() {
   vg.innerHTML = '';
   // draw small first so big ones are on top
   [...S.villages].sort((a, b) => a.pop - b.pop).forEach(v => {
-    const c = el('circle', {
-      cx: v.x, cy: -v.y, r: 0.9 + Math.sqrt(v.pop) / 22,
-      fill: COLORS[v.rel], class: 'v',
-    });
+    const r = 0.9 + Math.sqrt(v.pop) / 22;
+    const c = el('circle', { cx: v.x, cy: -v.y, r, fill: COLORS[v.rel], class: 'v' });
+    c.style.setProperty('--r', r); // CSS scales this with zoom (see setView)
     c.dataset.id = v.id;
     v.el = c;
     // Real link so middle-click opens the village page in a background tab.
@@ -380,6 +379,8 @@ function fitView() {
   const minX = Math.min(...xs) - 8, maxX = Math.max(...xs) + 8;
   const minY = Math.min(...ys) - 8, maxY = Math.max(...ys) + 8;
   setView(minX, minY, maxX - minX, maxY - minY);
+  S.fitW = S.view.w;
+  setView(S.view.x, S.view.y, S.view.w, S.view.h);
 }
 
 function setView(x, y, w, h) {
@@ -391,7 +392,12 @@ function setView(x, y, w, h) {
   else { const nw = h * aspect; x -= (nw - w) / 2; w = nw; }
   S.view = { x, y, w, h };
   svg.setAttribute('viewBox', `${x} ${y} ${w} ${h}`);
+  // Shrink dots (in map units) as you zoom in so they spread apart instead of
+  // overlapping: on screen they still grow, but only as zoom^0.4.
+  const zs = S.fitW ? Math.min(1, Math.pow(w / S.fitW, DOT_ZOOM_EXP)) : 1;
+  $('villages').style.setProperty('--zs', zs);
 }
+const DOT_ZOOM_EXP = 0.6;
 
 function clientToMap(cx, cy) {
   const r = $('map').getBoundingClientRect();

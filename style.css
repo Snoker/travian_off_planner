@@ -151,7 +151,7 @@ table.matrix input { width: auto; margin: 0; }
 .gridline { stroke: var(--grid); stroke-width: 1; vector-effect: non-scaling-stroke; }
 .axis { stroke: #3a4350; stroke-width: 1; vector-effect: non-scaling-stroke; }
 
-.v { cursor: pointer; stroke: #000; stroke-width: .6; vector-effect: non-scaling-stroke; transition: opacity .15s; }
+.v { r: calc(var(--r) * var(--zs, 1) * 1px); cursor: pointer; stroke: #000; stroke-width: .6; vector-effect: non-scaling-stroke; transition: opacity .15s; }
 .v.dim { opacity: .18; }
 .v.in { stroke: #fff; stroke-width: 1.5; }
 .v.sel { stroke: var(--accent); stroke-width: 3; }
